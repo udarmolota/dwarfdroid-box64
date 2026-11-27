@@ -4196,6 +4196,7 @@
 #!defined(NOALIGN) iFEipii
 #!defined(NOALIGN) iFEipiip
 #!defined(NOALIGN) iFEipipp
+#defined(ANDROID) pFEipL
 #!defined(STATICBUILD) lFiN
 #!defined(STATICBUILD) iFlip
 #!defined(STATICBUILD) iFLLi
@@ -5482,6 +5483,8 @@ wrappedlibc:
   - __cxa_finalize
   - __freelocale
   - freelocale
+  - globfree
+  - globfree64
 - iFv:
   - fork
   - vfork
@@ -5731,6 +5734,9 @@ wrappedlibc:
 - LFppL:
   - strlcat
   - strlcpy
+- pFipL:
+  - __strerror_r
+  - strerror_r
 - pFipp:
   - __newlocale
   - newlocale

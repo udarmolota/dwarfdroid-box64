@@ -58,20 +58,20 @@ void* my__IO_2_1_stdout_ = (void*)3;
 uintptr_t pltResolver64 = ~0LL;
 
 /*
- * PriDroid keeps Prison Architect's own x86_64 SDL2 emulated: replacing it with
+ * DwarfDroid keeps Prison Architect's own x86_64 SDL2 emulated: replacing it with
  * the host SDL wrapper breaks the game's dynamic SDL entry points.  The Android
  * controls, however, already produce complete guest-layout SDL_Event records in
- * libpridroid.so.  Interpose only the executable's SDL_PollEvent import so those
+ * libdwarfdroid.so.  Interpose only the executable's SDL_PollEvent import so those
  * records can be consumed before falling through to the real guest SDL queue.
  *
  * This is deliberately scoped to PrisonArchitect.x86_64.  Other Box64 guests,
  * including RimWorld, retain their normal symbol resolution and SDL wrappers.
  */
 extern __attribute__((weak)) int rd_input_poll(unsigned char* out56);
-static uintptr_t pridroid_guest_SDL_PollEvent = 0;
-static uintptr_t pridroid_SDL_PollEvent_bridge = 0;
+static uintptr_t dwarfdroid_guest_SDL_PollEvent = 0;
+static uintptr_t dwarfdroid_SDL_PollEvent_bridge = 0;
 
-static int pridroid_SDL_PollEvent(void* event)
+static int dwarfdroid_SDL_PollEvent(void* event)
 {
     if(event && rd_input_poll && rd_input_poll((unsigned char*)event)) {
         static unsigned int delivered = 0;
@@ -80,33 +80,135 @@ static int pridroid_SDL_PollEvent(void* event)
             uint32_t scancode = 0;
             memcpy(&type, (unsigned char*)event, sizeof(type));
             memcpy(&scancode, (unsigned char*)event + 16, sizeof(scancode));
-            printf_log(LOG_NONE, "PRIDROID INPUT: delivered SDL event type=0x%x scancode=%u\n",
+            printf_log(LOG_NONE, "DWARFDROID INPUT: delivered SDL event type=0x%x scancode=%u\n",
                 type, scancode);
         }
         return 1;
     }
-    if(pridroid_guest_SDL_PollEvent)
-        return (int)RunFunctionFmt(pridroid_guest_SDL_PollEvent, "p", event);
+    if(dwarfdroid_guest_SDL_PollEvent)
+        return (int)RunFunctionFmt(dwarfdroid_guest_SDL_PollEvent, "p", event);
     return 0;
 }
 
-static uintptr_t pridroid_interpose_sdl_poll(elfheader_t* head, const char* symname, uintptr_t target)
+/*
+ * Dwarf Fortress runs in a process of its own, which has no Android Surface, and
+ * draws with the emulated SDL2's software renderer on SDL's dummy video driver.
+ * Interpose SDL_RenderPresent as imported by the game's modules and copy every
+ * finished frame into the memory the launcher shares with the app process
+ * (dwarfdroid_frame_begin/end in libdwarfdroid.so, see dwarfdroid_shared.h), which
+ * shows it. Without that memory the hook only forwards the call.
+ */
+extern __attribute__((weak)) void* dwarfdroid_frame_begin(int w, int h, int* pitch);
+extern __attribute__((weak)) void  dwarfdroid_frame_end(void);
+static uintptr_t dwarfdroid_guest_SDL_RenderPresent = 0;
+static uintptr_t dwarfdroid_guest_SDL_RenderReadPixels = 0;
+static uintptr_t dwarfdroid_guest_SDL_GetRendererOutputSize = 0;
+static uintptr_t dwarfdroid_SDL_RenderPresent_bridge = 0;
+
+// SDL_PIXELFORMAT_ABGR8888: bytes R, G, B, A in memory, as Android's RGBA/RGBX buffers
+#define DWARFDROID_SDL_PIXELFORMAT_ABGR8888 0x16762004u
+
+static int dwarfdroid_is_df_module(const char* name)
 {
-    if(!target || !head || !head->name || !symname
-      || strcmp(symname, "SDL_PollEvent")
-      || !strstr(head->name, "PrisonArchitect"))
+    return name && (strstr(name, "dwarfort") || strstr(name, "libg_src_lib"));
+}
+
+static void dwarfdroid_SDL_RenderPresent(void* renderer)
+{
+    if(renderer && dwarfdroid_frame_begin && dwarfdroid_frame_end) {
+        if(!dwarfdroid_guest_SDL_RenderReadPixels)
+            dwarfdroid_guest_SDL_RenderReadPixels = FindGlobalSymbol(my_context->maplib, "SDL_RenderReadPixels", -1, NULL, 0);
+        if(!dwarfdroid_guest_SDL_GetRendererOutputSize)
+            dwarfdroid_guest_SDL_GetRendererOutputSize = FindGlobalSymbol(my_context->maplib, "SDL_GetRendererOutputSize", -1, NULL, 0);
+        int w = 0, h = 0, pitch = 0;
+        if(dwarfdroid_guest_SDL_RenderReadPixels && dwarfdroid_guest_SDL_GetRendererOutputSize
+          && !(int)RunFunctionFmt(dwarfdroid_guest_SDL_GetRendererOutputSize, "ppp", renderer, &w, &h)) {
+            void* dst = dwarfdroid_frame_begin(w, h, &pitch);
+            if(dst) {
+                // An explicit rectangle: with NULL SDL reads the viewport only, which is
+                // smaller than the output when a logical size is set.
+                int rect[4] = {0, 0, w, h};
+                int rc = (int)RunFunctionFmt(dwarfdroid_guest_SDL_RenderReadPixels, "ppupi",
+                    renderer, rect, DWARFDROID_SDL_PIXELFORMAT_ABGR8888, dst, pitch);
+                dwarfdroid_frame_end();
+                static unsigned int logged = 0;
+                if(logged < 3) {
+                    ++logged;
+                    printf_log(LOG_NONE, "DWARFDROID FRAME: %dx%d copied, SDL_RenderReadPixels=%d\n", w, h, rc);
+                }
+            }
+        }
+    }
+    if(dwarfdroid_guest_SDL_RenderPresent)
+        RunFunctionFmt(dwarfdroid_guest_SDL_RenderPresent, "p", renderer);
+}
+
+extern __attribute__((weak)) unsigned int rd_input_get_mouse(int* x, int* y);
+static uintptr_t dwarfdroid_guest_SDL_GetMouseState = 0;
+static uintptr_t dwarfdroid_SDL_GetMouseState_bridge = 0;
+
+static uint32_t dwarfdroid_SDL_GetMouseState(int* x, int* y)
+{
+    if(rd_input_get_mouse)
+        return rd_input_get_mouse(x, y);
+    if(dwarfdroid_guest_SDL_GetMouseState)
+        return (uint32_t)RunFunctionFmt(dwarfdroid_guest_SDL_GetMouseState, "pp", x, y);
+    return 0;
+}
+
+static uintptr_t dwarfdroid_interpose_sdl_poll(elfheader_t* head, const char* symname, uintptr_t target)
+{
+    if(!target || !head || !head->name || !symname)
         return target;
 
-    if(!pridroid_guest_SDL_PollEvent)
-        pridroid_guest_SDL_PollEvent = target;
-    if(!pridroid_SDL_PollEvent_bridge)
-        pridroid_SDL_PollEvent_bridge = AddBridge(my_context->system, iFp,
-            pridroid_SDL_PollEvent, 0, "PriDroid_SDL_PollEvent");
+    if(!strcmp(symname, "SDL_RenderPresent") && dwarfdroid_is_df_module(head->name)) {
+        if(target==dwarfdroid_SDL_RenderPresent_bridge)
+            return target;
+        if(!dwarfdroid_guest_SDL_RenderPresent)
+            dwarfdroid_guest_SDL_RenderPresent = target;
+        if(!dwarfdroid_SDL_RenderPresent_bridge)
+            dwarfdroid_SDL_RenderPresent_bridge = AddBridge(my_context->system, vFp,
+                dwarfdroid_SDL_RenderPresent, 0, "DwarfDroid_SDL_RenderPresent");
+        printf_log(LOG_NONE, "DWARFDROID FRAME: %s SDL_RenderPresent guest=%p bridge=%p shared memory=%s\n",
+            head->name, (void*)dwarfdroid_guest_SDL_RenderPresent,
+            (void*)dwarfdroid_SDL_RenderPresent_bridge, dwarfdroid_frame_begin ? "linked" : "missing");
+        return dwarfdroid_SDL_RenderPresent_bridge;
+    }
 
-    printf_log(LOG_NONE, "PRIDROID INPUT: %s SDL_PollEvent guest=%p bridge=%p ring=%s\n",
-        head->name, (void*)pridroid_guest_SDL_PollEvent,
-        (void*)pridroid_SDL_PollEvent_bridge, rd_input_poll ? "ready" : "missing");
-    return pridroid_SDL_PollEvent_bridge;
+    // Dwarf Fortress polls the mouse position on its own, besides the events. The
+    // emulated SDL on the dummy video driver has no mouse: answer from the launcher's
+    // injected state (rd_input_get_mouse in libdwarfdroid.so).
+    if(!strcmp(symname, "SDL_GetMouseState") && dwarfdroid_is_df_module(head->name)) {
+        if(target==dwarfdroid_SDL_GetMouseState_bridge)
+            return target;
+        if(!dwarfdroid_guest_SDL_GetMouseState)
+            dwarfdroid_guest_SDL_GetMouseState = target;
+        if(!dwarfdroid_SDL_GetMouseState_bridge)
+            dwarfdroid_SDL_GetMouseState_bridge = AddBridge(my_context->system, uFpp,
+                dwarfdroid_SDL_GetMouseState, 0, "DwarfDroid_SDL_GetMouseState");
+        printf_log(LOG_NONE, "DWARFDROID INPUT: %s SDL_GetMouseState guest=%p bridge=%p state=%s\n",
+            head->name, (void*)dwarfdroid_guest_SDL_GetMouseState,
+            (void*)dwarfdroid_SDL_GetMouseState_bridge, rd_input_get_mouse ? "ready" : "missing");
+        return dwarfdroid_SDL_GetMouseState_bridge;
+    }
+
+    // SDL_PollEvent: Prison Architect's executable, and Dwarf Fortress's modules.
+    if(strcmp(symname, "SDL_PollEvent")
+      || (!strstr(head->name, "PrisonArchitect") && !dwarfdroid_is_df_module(head->name)))
+        return target;
+    if(target==dwarfdroid_SDL_PollEvent_bridge)
+        return target;
+
+    if(!dwarfdroid_guest_SDL_PollEvent)
+        dwarfdroid_guest_SDL_PollEvent = target;
+    if(!dwarfdroid_SDL_PollEvent_bridge)
+        dwarfdroid_SDL_PollEvent_bridge = AddBridge(my_context->system, iFp,
+            dwarfdroid_SDL_PollEvent, 0, "DwarfDroid_SDL_PollEvent");
+
+    printf_log(LOG_NONE, "DWARFDROID INPUT: %s SDL_PollEvent guest=%p bridge=%p ring=%s\n",
+        head->name, (void*)dwarfdroid_guest_SDL_PollEvent,
+        (void*)dwarfdroid_SDL_PollEvent_bridge, rd_input_poll ? "ready" : "missing");
+    return dwarfdroid_SDL_PollEvent_bridge;
 }
 
 // return the index of header (-1 if it doesn't exist)
@@ -272,7 +374,7 @@ int AllocLoadElfMemory32(box64context_t* context, elfheader_t* head, int mainbin
 #else
  ;
 #endif
-// PriDroid: when a fixed-address image cannot be placed, say WHAT already occupies the range. On Android
+// DwarfDroid: when a fixed-address image cannot be placed, say WHAT already occupies the range. On Android
 // a non-root app cannot read the system tombstone, so without this an EEXIST here is a dead end.
 static void rd_log_maps_overlapping(uintptr_t start, uintptr_t end)
 {
@@ -294,11 +396,11 @@ static void rd_log_maps_overlapping(uintptr_t start, uintptr_t end)
 }
 
 // The launcher can pre-reserve the low range a non-PIE game needs, before anything else in the process
-// (notably the GPU driver) can take it, and publish it as PRIDROID_ELF_RESERVE="0xBASE-0xEND". Mapping
+// (notably the GPU driver) can take it, and publish it as DWARFDROID_ELF_RESERVE="0xBASE-0xEND". Mapping
 // over that with MAP_FIXED only replaces our own PROT_NONE placeholder, so it is safe.
 static int rd_range_is_reserved(uintptr_t start, uintptr_t end)
 {
-    const char* env = getenv("PRIDROID_ELF_RESERVE");
+    const char* env = getenv("DWARFDROID_ELF_RESERVE");
     unsigned long b = 0, e = 0;
     if(!env || !*env) return 0;
     if(sscanf(env, "%lx-%lx", &b, &e) != 2) return 0;
@@ -835,7 +937,7 @@ static int RelocateElfRELA(lib_t *maplib, lib_t *local_maplib, int bindnow, int 
                 }
                 break;
             case R_X86_64_GLOB_DAT:
-                offs = pridroid_interpose_sdl_poll(head, symname, offs);
+                offs = dwarfdroid_interpose_sdl_poll(head, symname, offs);
                 if((global = GetSymbolStartEnd(my_context->globdata, symname, &globoffs, &globend, version, vername, 1, veropt))) {
                     globp = (uint64_t*)globoffs;
                     printf_dump(LOG_NEVER, "Apply %s R_X86_64_GLOB_DAT with R_X86_64_COPY @%p/%p (%p/%p -> %p/%p) size=%zd on sym=%s (%sver=%d/%s) \n",
@@ -859,7 +961,7 @@ static int RelocateElfRELA(lib_t *maplib, lib_t *local_maplib, int bindnow, int 
                 }
                 break;
             case R_X86_64_JUMP_SLOT:
-                offs = pridroid_interpose_sdl_poll(head, symname, offs);
+                offs = dwarfdroid_interpose_sdl_poll(head, symname, offs);
                 // apply immediatly for gobject closure marshal or for LOCAL binding. Also, apply immediatly if it doesn't jump in the got
                 tmp = (uintptr_t)(*p);
                 if (bind==STB_LOCAL
@@ -2254,7 +2356,7 @@ EXPORT void PltResolver64(x64emu_t* emu)
             printf_dump(LOG_DEBUG, "            Indirect function, will call the resolver now at %p\n", (void*)offs);
             offs = RunFunction(offs, 0);
         }
-        offs = pridroid_interpose_sdl_poll(h, symname, offs);
+        offs = dwarfdroid_interpose_sdl_poll(h, symname, offs);
         offs = (uintptr_t)getAlternate((void*)offs);
 
         if(p) {

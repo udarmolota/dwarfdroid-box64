@@ -769,8 +769,13 @@ GO(__getwd_chk, pFpL)
 GO(getxattr, lFpppL)
 GOM(glob, iFEpipp)
 GOM(glob64, iFEpipp)
+#ifdef ANDROID
+GOM(globfree, vFEp)
+GOWM(globfree64, vFEp)
+#else
 GO(globfree, vFp)
 GOW(globfree64, vFp)
+#endif
 GOW(glob_pattern_p, iFpi)
 GO(gmtime, pFp)
 GO(__gmtime_r, pFpp)
@@ -1765,7 +1770,7 @@ GOM(scanf, iFpV)
 GO(__sched_cpualloc, pFL)
 GO(__sched_cpucount, iFLp)
 GO(__sched_cpufree, vFp)
-GOM(sched_getaffinity, iFEiLp)   // PriDroid: custom my_ handler caps mask to BOX64_MAXCPU (see wrappedlibc.c)
+GOM(sched_getaffinity, iFEiLp)   // DwarfDroid: custom my_ handler caps mask to BOX64_MAXCPU (see wrappedlibc.c)
 GO(sched_getcpu, iFv)
 GO(__sched_getparam, iFip)
 GOW(sched_getparam, iFip)
@@ -2006,8 +2011,13 @@ GO(strerror, pFi)
 GOW(strerrorname_np, pFi)
 GOW(strerrordesc_np, pFi)
 GO(strerror_l, pFip)
+#ifdef ANDROID
+GOM(__strerror_r, pFEipL)
+GOM(strerror_r, pFEipL)
+#else
 GO(__strerror_r, pFipL)
 GO(strerror_r, pFipL)
+#endif
 #ifdef STATICBUILD
 //GO(strfmon, lFpLpV)
 //GO(__strfmon_l, 

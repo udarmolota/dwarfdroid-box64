@@ -1,7 +1,7 @@
 > ### This is a fork
 >
-> **pridroid-box64** is a fork of [ptitSeb/box64](https://github.com/ptitSeb/box64), carrying the
-> changes [PriDroid](https://github.com/udarmolota/pridroid) needs to run Prison Architect on
+> **dwarfdroid-box64** is a fork of [ptitSeb/box64](https://github.com/ptitSeb/box64), carrying the
+> changes [DwarfDroid](https://github.com/udarmolota/dwarfdroid) needs to run Prison Architect on
 > Android — and, before it, the ones [RimDroid](https://github.com/udarmolota/rimdroid) needed for
 > RimWorld, from which this fork descends.
 >

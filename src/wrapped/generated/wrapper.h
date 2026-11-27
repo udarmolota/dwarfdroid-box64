@@ -4240,6 +4240,10 @@ void iFEipiip(x64emu_t *emu, uintptr_t fnc);
 void iFEipipp(x64emu_t *emu, uintptr_t fnc);
 #endif
 
+#if defined(ANDROID)
+void pFEipL(x64emu_t *emu, uintptr_t fnc);
+#endif
+
 #if !defined(STATICBUILD)
 void lFiN(x64emu_t *emu, uintptr_t fnc);
 void iFlip(x64emu_t *emu, uintptr_t fnc);

@@ -76,6 +76,7 @@ typedef intptr_t (*lFipL_t)(int32_t, void*, uintptr_t);
 typedef intptr_t (*lFipV_t)(int32_t, void*, ...);
 typedef intptr_t (*lFppL_t)(void*, void*, uintptr_t);
 typedef uintptr_t (*LFppL_t)(void*, void*, uintptr_t);
+typedef void* (*pFipL_t)(int32_t, void*, uintptr_t);
 typedef void* (*pFipp_t)(int32_t, void*, void*);
 typedef void* (*pFpip_t)(void*, int32_t, void*);
 typedef void* (*pFppp_t)(void*, void*, void*);
@@ -159,6 +160,8 @@ typedef int32_t (*iFpLpD_t)(void*, uintptr_t, void*, double);
 	GO(__cxa_finalize, vFp_t) \
 	GO(__freelocale, vFp_t) \
 	GO(freelocale, vFp_t) \
+	GO(globfree, vFp_t) \
+	GO(globfree64, vFp_t) \
 	GO(fork, iFv_t) \
 	GO(vfork, iFv_t) \
 	GO(iopl, iFi_t) \
@@ -345,6 +348,8 @@ typedef int32_t (*iFpLpD_t)(void*, uintptr_t, void*, double);
 	GO(readlink, lFppL_t) \
 	GO(strlcat, LFppL_t) \
 	GO(strlcpy, LFppL_t) \
+	GO(__strerror_r, pFipL_t) \
+	GO(strerror_r, pFipL_t) \
 	GO(__newlocale, pFipp_t) \
 	GO(newlocale, pFipp_t) \
 	GO(fts64_open, pFpip_t) \

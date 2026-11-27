@@ -33,7 +33,7 @@ extern int _nl_msg_cat_cntr __attribute__((weak));
 #include <sys/stat.h>
 #include <sys/select.h>
 #include <unistd.h>
-#include <sched.h>      // PriDroid: sched_getaffinity + cpu_set_t for my_sched_getaffinity CPU cap
+#include <sched.h>      // DwarfDroid: sched_getaffinity + cpu_set_t for my_sched_getaffinity CPU cap
 #include <fcntl.h>
 #include <glob.h>
 #include <ctype.h>
@@ -112,8 +112,8 @@ static int rd_x11_trace_enabled(void)
 {
     static int v = -1;
     if(v < 0) {
-        const char* e = getenv("PRIDROID_XPOLL_TRACE");
-        v = (!e || e[0] != '0') && getenv("PRIDROID_X11_SOCKET_DIR") ? 1 : 0;
+        const char* e = getenv("DWARFDROID_XPOLL_TRACE");
+        v = (!e || e[0] != '0') && getenv("DWARFDROID_X11_SOCKET_DIR") ? 1 : 0;
     }
     return v;
 }
@@ -132,7 +132,7 @@ void rd_x11_diag_dump(const char* where)
 {
     if(!rd_x11_trace_enabled()) return;
     printf_log(LOG_NONE,
-        "PRIDROID: X11IO %s poll=%llu ready=%llu zero=%llu err=%llu "
+        "DWARFDROID: X11IO %s poll=%llu ready=%llu zero=%llu err=%llu "
         "ppoll=%llu ready=%llu zero=%llu err=%llu "
         "read=%llu bytes=%llu eagain=%llu eof=%llu err=%llu "
         "recv=%llu bytes=%llu eagain=%llu eof=%llu err=%llu\n",
@@ -175,7 +175,7 @@ static void rd_log_poll_result(const char* name, const struct pollfd* fds, nfds_
         }
     }
     printf_log(LOG_NONE,
-               "PRIDROID: X11IO %s#%llu nfds=%llu timeout=%d ret=%d errno=%d %s\n",
+               "DWARFDROID: X11IO %s#%llu nfds=%llu timeout=%d ret=%d errno=%d %s\n",
                name, *calls, (unsigned long long)nfds, timeout, ret,
                ret < 0 ? saved_errno : 0, states);
 }
@@ -195,7 +195,7 @@ static void rd_log_io_result(const char* name, int fd, size_t count, ssize_t ret
     else ++*err;
     if(!rd_x11_should_log(*calls) && ret >= 0) return;
     printf_log(LOG_NONE,
-               "PRIDROID: X11IO %s#%llu fd=%d count=%llu ret=%lld errno=%d\n",
+               "DWARFDROID: X11IO %s#%llu fd=%d count=%llu ret=%lld errno=%d\n",
                name, *calls, fd, (unsigned long long)count, (long long)ret,
                ret < 0 ? saved_errno : 0);
 }
@@ -240,7 +240,7 @@ static size_t rd_clamp_rw_count(const char* who, int fd, size_t count)
     static int warned = 0;
     if (!warned) {
         warned = 1;
-        printf_log(LOG_NONE, "PRIDROID %s(fd=%d): guest asked for %zu bytes - clamping to %lu, as "
+        printf_log(LOG_NONE, "DWARFDROID %s(fd=%d): guest asked for %zu bytes - clamping to %lu, as "
                              "Linux does (bionic would abort the process on this)\n",
                    who, fd, count, RD_MAX_RW_COUNT);
     }
@@ -1857,7 +1857,7 @@ EXPORT int my___fxstat(x64emu_t *emu, int vers, int fd, void* buf)
 }
 EXPORT int my___fxstat64(x64emu_t *emu, int vers, int fd, void* buf) __attribute__((alias("my___fxstat")));
 
-// PriDroid: bionic has strdup()/getdelim() but NOT the glibc-internal __strdup/__getdelim aliases that a
+// DwarfDroid: bionic has strdup()/getdelim() but NOT the glibc-internal __strdup/__getdelim aliases that a
 // glibc x86_64 ELF (e.g. a .NET NativeAOT binary) pulls in via PLT — without these it aborts at load.
 // box64 shares the host heap, so the buffers strdup/getdelim allocate are safe for the guest to free.
 // (Routed via GO2 in wrappedlibc_private.h.) Helps any glibc ELF under box64, not just our patcher.
@@ -1896,7 +1896,7 @@ EXPORT int my___xmknodat(x64emu_t* emu, int v, int dirfd, char* path, uint32_t m
     return mknodat(dirfd, (const char*)path, mode, *dev);
 }
 
-// PRIDROID: MonoMod.Core (bundled in Harmony 2.3+) decides the guest OS is "Android" when
+// DWARFDROID: MonoMod.Core (bundled in Harmony 2.3+) decides the guest OS is "Android" when
 // BOTH /data and /system/build.prop exist, then throws NotImplementedException from its
 // stubbed Android-x86_64 native-detour backend — stock Harmony cannot patch anything.
 // The guest is a plain Linux x86_64 program with no legitimate use for Android's
@@ -3125,6 +3125,108 @@ EXPORT int32_t my_glob64(x64emu_t *emu, void* pat, int32_t flags, void* errfnc, 
     return glob64(pat, flags, findgloberrFct(errfnc), pglob);
 }
 EXPORT int32_t my_glob(x64emu_t *emu, void* pat, int32_t flags, void* errfnc, void* pglob) __attribute__((alias("my_glob64")));
+#else
+// bionic has glob() (API 28+), but its glob_t, flag values and error values are BSD's. The guest's
+// are glibc's, so both directions are converted here. The native glob_t is kept on the heap and its
+// address is parked in the guest's gl_closedir, which glibc only uses with GLOB_ALTDIRFUNC.
+typedef struct my_glibc_glob_s {
+    size_t  gl_pathc;
+    char**  gl_pathv;
+    size_t  gl_offs;
+    int     gl_flags;
+    void*   gl_closedir;    // here: the native glob_t
+    void*   gl_readdir;     // here: MY_GLOB_MAGIC
+    void*   gl_opendir;
+    void*   gl_lstat;
+    void*   gl_stat;
+} my_glibc_glob_t;
+#define MY_GLOB_MAGIC   ((void*)0x626f78676c6f62ULL)
+// glibc's flag values
+#define MY_GLOB_ERR         (1<<0)
+#define MY_GLOB_MARK        (1<<1)
+#define MY_GLOB_NOSORT      (1<<2)
+#define MY_GLOB_DOOFFS      (1<<3)
+#define MY_GLOB_NOCHECK     (1<<4)
+#define MY_GLOB_APPEND      (1<<5)
+#define MY_GLOB_NOESCAPE    (1<<6)
+#define MY_GLOB_MAGCHAR     (1<<8)
+#define MY_GLOB_ALTDIRFUNC  (1<<9)
+#define MY_GLOB_BRACE       (1<<10)
+#define MY_GLOB_NOMAGIC     (1<<11)
+#define MY_GLOB_TILDE       (1<<12)
+#define MY_GLOB_TILDE_CHECK (1<<14)
+EXPORT int32_t my_glob64(x64emu_t *emu, void* pat, int32_t flags, void* errfnc, void* pglob)
+{
+    (void)emu;
+    my_glibc_glob_t* g = (my_glibc_glob_t*)pglob;
+    if(flags&MY_GLOB_ALTDIRFUNC) {
+        printf_log(LOG_NONE, "Warning, glob with GLOB_ALTDIRFUNC is not supported on Android\n");
+        return 2;   // glibc's GLOB_ABORTED
+    }
+    int nflags = 0;
+    if(flags&MY_GLOB_ERR)       nflags |= GLOB_ERR;
+    if(flags&MY_GLOB_MARK)      nflags |= GLOB_MARK;
+    if(flags&MY_GLOB_NOSORT)    nflags |= GLOB_NOSORT;
+    if(flags&MY_GLOB_DOOFFS)    nflags |= GLOB_DOOFFS;
+    if(flags&MY_GLOB_NOCHECK)   nflags |= GLOB_NOCHECK;
+    if(flags&MY_GLOB_NOESCAPE)  nflags |= GLOB_NOESCAPE;
+    if(flags&MY_GLOB_BRACE)     nflags |= GLOB_BRACE;
+    if(flags&MY_GLOB_NOMAGIC)   nflags |= GLOB_NOMAGIC;
+    if(flags&(MY_GLOB_TILDE|MY_GLOB_TILDE_CHECK)) nflags |= GLOB_TILDE;
+    glob_t* n = NULL;
+    // only an append may look at what the guest's glob_t held before: without it the struct is uninitialized
+    if((flags&MY_GLOB_APPEND) && g->gl_readdir==MY_GLOB_MAGIC && g->gl_closedir) {
+        n = (glob_t*)g->gl_closedir;
+        nflags |= GLOB_APPEND;
+    } else {
+        n = (glob_t*)box_calloc(1, sizeof(glob_t));
+        if(!n) return 1;    // glibc's GLOB_NOSPACE
+        if(flags&MY_GLOB_DOOFFS) n->gl_offs = g->gl_offs;
+    }
+    int ret = glob(pat, nflags, findgloberrFct(errfnc), n);
+    g->gl_pathc = n->gl_pathc;
+    g->gl_pathv = n->gl_pathv;
+    g->gl_offs = n->gl_offs;
+    g->gl_flags = flags | ((n->gl_flags&GLOB_MAGCHAR)?MY_GLOB_MAGCHAR:0);
+    g->gl_closedir = n;
+    g->gl_readdir = MY_GLOB_MAGIC;
+    switch(ret) {
+        case 0:             return 0;
+        case GLOB_NOSPACE:  return 1;
+        case GLOB_ABORTED:  return 2;
+        case GLOB_NOMATCH:  return 3;
+    }
+    return 2;
+}
+EXPORT int32_t my_glob(x64emu_t *emu, void* pat, int32_t flags, void* errfnc, void* pglob) __attribute__((alias("my_glob64")));
+EXPORT void my_globfree64(x64emu_t *emu, void* pglob)
+{
+    (void)emu;
+    my_glibc_glob_t* g = (my_glibc_glob_t*)pglob;
+    if(!g) return;
+    if(g->gl_readdir==MY_GLOB_MAGIC && g->gl_closedir) {
+        glob_t* n = (glob_t*)g->gl_closedir;
+        globfree(n);
+        box_free(n);
+    }
+    g->gl_pathc = 0;
+    g->gl_pathv = NULL;
+    g->gl_closedir = NULL;
+    g->gl_readdir = NULL;
+}
+EXPORT void my_globfree(x64emu_t *emu, void* pglob) __attribute__((alias("my_globfree64")));
+#endif
+
+#ifdef ANDROID
+// For a glibc program strerror_r is the GNU function, which returns the message. bionic's plain
+// strerror_r is the POSIX one and returns an int; its GNU variant is __gnu_strerror_r.
+extern char* __gnu_strerror_r(int errnum, char* buf, size_t buflen);
+EXPORT char* my_strerror_r(x64emu_t *emu, int errnum, char* buf, size_t buflen)
+{
+    (void)emu;
+    return __gnu_strerror_r(errnum, buf, buflen);
+}
+EXPORT char* my___strerror_r(x64emu_t *emu, int errnum, char* buf, size_t buflen) __attribute__((alias("my_strerror_r")));
 #endif
 
 EXPORT int my_scandir64(x64emu_t *emu, void* dir, void* namelist, void* sel, void* comp)
@@ -3916,7 +4018,7 @@ EXPORT const int32_t *my___ctype_tolower;
 EXPORT const int32_t *my___ctype_toupper;
 
 #ifdef ANDROID
-// PriDroid: bionic has NO glibc ctype tables (__ctype_b_loc & co), and its locale_t
+// DwarfDroid: bionic has NO glibc ctype tables (__ctype_b_loc & co), and its locale_t
 // is an opaque bionic struct. But glibc-built guests (e.g. the static libstdc++ inside
 // Unity 2022's UnityPlayer.so) index glibc-format ctype tables DIRECTLY:
 //     isdigit(c) == table[c] & 0x0800   (2-byte mask per char, indices -128..255)
@@ -3982,7 +4084,7 @@ EXPORT const unsigned short int** my___ctype_b_loc(x64emu_t* emu)       { (void)
 EXPORT const int32_t**            my___ctype_tolower_loc(x64emu_t* emu) { (void)emu; return &my___ctype_tolower; }
 EXPORT const int32_t**            my___ctype_toupper_loc(x64emu_t* emu) { (void)emu; return &my___ctype_toupper; }
 
-// PriDroid: glibc `struct __locale_struct` emulation. Guest glibc code does NOT treat
+// DwarfDroid: glibc `struct __locale_struct` emulation. Guest glibc code does NOT treat
 // locale_t as opaque — libstdc++'s classic_table() literally returns loc->__ctype_b
 // (offset 104). Forwarding newlocale() to bionic hands the guest a bionic object whose
 // bytes at glibc offsets are garbage → SIGSEGV on first isdigit() through a stream
@@ -4032,10 +4134,10 @@ EXPORT void* my_uselocale(x64emu_t* emu, void* loc)
     return old;
 }
 
-// PriDroid: X11 unix-socket path redirect. Guest libxcb/libX11 connect to the
+// DwarfDroid: X11 unix-socket path redirect. Guest libxcb/libX11 connect to the
 // hardcoded "/tmp/.X11-unix/X<n>", but Android apps cannot create /tmp — our
-// in-process X server (see Java com.pridroid.xserver) listens under the app dir
-// instead ($PRIDROID_X11_SOCKET_DIR). Rewrite the sun_path transparently.
+// in-process X server (see Java com.dwarfdroid.xserver) listens under the app dir
+// instead ($DWARFDROID_X11_SOCKET_DIR). Rewrite the sun_path transparently.
 // glibc and bionic share the sockaddr_un layout (2-byte family + 108-byte path),
 // so the guest struct can be read directly.
 EXPORT int my_connect(x64emu_t* emu, int fd, void* addr, uint32_t addrlen)
@@ -4044,18 +4146,18 @@ EXPORT int my_connect(x64emu_t* emu, int fd, void* addr, uint32_t addrlen)
     struct sockaddr_un* un = (struct sockaddr_un*)addr;
     if (un && addrlen > 2 && un->sun_family == AF_UNIX
             && !strncmp(un->sun_path, "/tmp/.X11-unix/", 15)) {
-        const char* dir = getenv("PRIDROID_X11_SOCKET_DIR");
+        const char* dir = getenv("DWARFDROID_X11_SOCKET_DIR");
         if (dir && *dir) {
             struct sockaddr_un redirected;
             memset(&redirected, 0, sizeof(redirected));
             redirected.sun_family = AF_UNIX;
             const char* base = strrchr(un->sun_path, '/');
             snprintf(redirected.sun_path, sizeof(redirected.sun_path), "%s%s", dir, base);
-            printf_log(LOG_INFO, "PRIDROID connect redirect: %s -> %s\n", un->sun_path, redirected.sun_path);
+            printf_log(LOG_INFO, "DWARFDROID connect redirect: %s -> %s\n", un->sun_path, redirected.sun_path);
             int ret = connect(fd, (struct sockaddr*)&redirected, sizeof(redirected));
             if(ret == 0 && fd >= 0 && fd < RD_X11_FD_MAX) {
                 rd_x11_fd[fd] = 1;
-                printf_log(LOG_NONE, "PRIDROID: X11IO tracking fd=%d\n", fd);
+                printf_log(LOG_NONE, "DWARFDROID: X11IO tracking fd=%d\n", fd);
             }
             return ret;
         }
@@ -4063,7 +4165,7 @@ EXPORT int my_connect(x64emu_t* emu, int fd, void* addr, uint32_t addrlen)
     return connect(fd, (struct sockaddr*)addr, addrlen);
 }
 
-// PriDroid: Android's bionic libc lacks bcmp and getprotobyname_r, which
+// DwarfDroid: Android's bionic libc lacks bcmp and getprotobyname_r, which
 // RimWorld 1.6's Mono (libmonobdwgc-2.0.so) imports.  As plain GO entries box64
 // tried to resolve them from native libc and failed ("Symbol not found" → PLT
 // relocation error → "Failed to load mono").  Provide them here (GOM) so box64
@@ -4231,12 +4333,12 @@ size_t last_mmap_0_len = 0;
 EXPORT void* my_getenv(x64emu_t* emu, void* name)
 {
     (void)emu;
-    // PriDroid: magic guest-side hook. A Harmony mod calls getenv("PRIDROID_FLUSH_JIT") right before
+    // DwarfDroid: magic guest-side hook. A Harmony mod calls getenv("DWARFDROID_FLUSH_JIT") right before
     // the game serializes a save; we lazily invalidate EVERY translated block (MarkCRC → to_delete →
     // rebuilt from the now-stable source on next entry). Any torn translation born during the Mono JIT
     // storm dies before it can corrupt the save (the pawn-save corruption workaround). Lazy mode (2)
     // is thread-safe: running blocks finish normally and are replaced at their next entry.
-    if(name && !strcmp((const char*)name, "PRIDROID_FLUSH_JIT")) {
+    if(name && !strcmp((const char*)name, "DWARFDROID_FLUSH_JIT")) {
         // Bounded to the sub-4GB zone: Mono's JIT code lives in MAP_32BIT RWX chunks there (all traces
         // agree), and that's where torn translations are born. A whole-48-bit walk hangs (the range
         // scan advances in small steps over empty terabytes) — learned the hard way.
@@ -4260,7 +4362,7 @@ EXPORT void* my_mmap64(x64emu_t* emu, void *addr, size_t length, int prot, int f
         ret = MAP_FAILED;
         e = EEXIST;
     }
-    // PriDroid: ALWAYS log guest mmap failures (a handful of lines at most). Diagnosing the
+    // DwarfDroid: ALWAYS log guest mmap failures (a handful of lines at most). Diagnosing the
     // device-specific OOM-at-Mono-init (39-bit-VA phones) needs the failing size/flags/errno, and
     // full BOX64_LOG=2 is unusable there: the log flood kills the in-process app before logs flush.
     if(ret==MAP_FAILED && emu) {
@@ -4269,7 +4371,7 @@ EXPORT void* my_mmap64(x64emu_t* emu, void *addr, size_t length, int prot, int f
         static int rd_mmfail_n = 0;
         if (rd_mmfail_n < 16) {
             rd_mmfail_n++;
-            printf_log(LOG_NONE, "PRIDROID MMAPFAIL hint=%p size=0x%zx (%.1f MB) prot=0x%x flags=0x%x fd=%d -> %s (%d) rip=%p(%s)\n",
+            printf_log(LOG_NONE, "DWARFDROID MMAPFAIL hint=%p size=0x%zx (%.1f MB) prot=0x%x flags=0x%x fd=%d -> %s (%d) rip=%p(%s)\n",
                 addr, length, length/1048576.0, prot, flags, fd, strerror(e), e,
                 (void*)R_RIP, getAddrFunctionName(R_RIP));
             fflush(NULL);
@@ -4308,7 +4410,7 @@ EXPORT void* my_mmap64(x64emu_t* emu, void *addr, size_t length, int prot, int f
                 prot |= PROT_NEVERCLEAN;
             }
         }
-        // PriDroid: guest RWX MAP_32BIT regions are Mono's JIT-trampoline chunks — code is written,
+        // DwarfDroid: guest RWX MAP_32BIT regions are Mono's JIT-trampoline chunks — code is written,
         // executed, and REwritten in the same pages constantly (heavy SMC). The write-protect/fault/
         // unprotect dance for them breaks on some devices (Snapdragon 7+ Gen2: the SMC write-fault ends
         // up forwarded to Mono's handler as fatal, with box64's tracking out of sync with the kernel →
@@ -5427,7 +5529,7 @@ __attribute__((weak)) int dn_skipname(const unsigned char* ptr, const unsigned c
 #ifndef _SC_NPROCESSORS_CONF
 #define _SC_NPROCESSORS_CONF    83
 #endif
-// PriDroid: cap the affinity mask the guest sees to BOX64_MAXCPU.
+// DwarfDroid: cap the affinity mask the guest sees to BOX64_MAXCPU.
 // Mono's mono_cpu_count() (-> Environment.ProcessorCount) prefers CPU_COUNT(sched_getaffinity)
 // over sysconf(_SC_NPROCESSORS_ONLN); without capping HERE too, BOX64_MAXCPU does NOT reduce the
 // degree-of-parallelism of System.Threading.Tasks.Parallel. RimWorld 1.5 loads Defs with
@@ -5456,7 +5558,7 @@ EXPORT int my_sched_getaffinity(x64emu_t* emu, int pid, size_t cpusetsize, void*
                 else bytes[i>>3] &= (unsigned char)~(1u << (i & 7));
             }
         }
-        // PriDroid one-shot diagnostic: confirm the guest (Mono) actually uses this libc path
+        // DwarfDroid one-shot diagnostic: confirm the guest (Mono) actually uses this libc path
         // (vs the raw syscall #204 which would bypass us). [RD-MAXCPU] in the log => cap reaches Mono.
         static int rd_logged = 0;
         if(!rd_logged) { rd_logged = 1;

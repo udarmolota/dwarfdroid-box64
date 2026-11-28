@@ -156,10 +156,169 @@ static uint32_t dwarfdroid_SDL_GetMouseState(int* x, int* y)
     return 0;
 }
 
+/*
+ * The size of the picture. SDL's dummy video driver has one display of 1024x768, and
+ * Dwarf Fortress takes its sizes from the display: the fullscreen size from
+ * SDL_GetDesktopDisplayMode, the rectangle of the background art from
+ * SDL_GetDisplayBounds, and its SDL_SetWindowFullscreen(SDL_WINDOW_FULLSCREEN_DESKTOP)
+ * makes SDL size the window to that display. Its settings screen also limits the
+ * sizes it stores to SDL's list of display modes (SDL_GetDisplayMode, asked by the
+ * executable), so a settings file can hold 1024x768 as an explicit size, and then
+ * the game does not ask for the desktop's at all. With DWARFDROID_FRAME_SIZE=<w>x<h>
+ * from the launcher, answer all three questions with that size, keep the window an
+ * ordinary one, and give it that size whatever size the game asks for
+ * (SDL_SetWindowSize). Without the variable none of the five imports is touched.
+ */
+static int dwarfdroid_frame_w = 0, dwarfdroid_frame_h = 0;
+
+static int dwarfdroid_frame_size(void)
+{
+    static int parsed = 0;
+    if(!parsed) {
+        parsed = 1;
+        const char* env = getenv("DWARFDROID_FRAME_SIZE");
+        int w = 0, h = 0;
+        // the frame memory shared with the app holds up to 2560x1600 (dwarfdroid_shared.h)
+        if(env && sscanf(env, "%dx%d", &w, &h)==2 && w>0 && h>0 && w<=2560 && h<=1600) {
+            dwarfdroid_frame_w = w;
+            dwarfdroid_frame_h = h;
+        }
+        printf_log(LOG_NONE, "DWARFDROID FRAME: size from the launcher %dx%d (DWARFDROID_FRAME_SIZE=%s)\n",
+            dwarfdroid_frame_w, dwarfdroid_frame_h, env ? env : "unset");
+    }
+    return dwarfdroid_frame_w>0;
+}
+
+static uintptr_t dwarfdroid_guest_SDL_GetDesktopDisplayMode = 0;
+static uintptr_t dwarfdroid_SDL_GetDesktopDisplayMode_bridge = 0;
+static uintptr_t dwarfdroid_guest_SDL_GetDisplayBounds = 0;
+static uintptr_t dwarfdroid_SDL_GetDisplayBounds_bridge = 0;
+static uintptr_t dwarfdroid_guest_SDL_SetWindowFullscreen = 0;
+static uintptr_t dwarfdroid_SDL_SetWindowFullscreen_bridge = 0;
+
+// SDL_DisplayMode: Uint32 format; int w; int h; int refresh_rate; void* driverdata
+static int dwarfdroid_SDL_GetDesktopDisplayMode(int display, void* mode)
+{
+    int rc = -1;
+    if(dwarfdroid_guest_SDL_GetDesktopDisplayMode)
+        rc = (int)RunFunctionFmt(dwarfdroid_guest_SDL_GetDesktopDisplayMode, "ip", display, mode);
+    if(!rc && mode && dwarfdroid_frame_size()) {
+        ((int*)mode)[1] = dwarfdroid_frame_w;
+        ((int*)mode)[2] = dwarfdroid_frame_h;
+    }
+    return rc;
+}
+
+// SDL_Rect: int x, y, w, h
+static int dwarfdroid_SDL_GetDisplayBounds(int display, void* rect)
+{
+    int rc = -1;
+    if(dwarfdroid_guest_SDL_GetDisplayBounds)
+        rc = (int)RunFunctionFmt(dwarfdroid_guest_SDL_GetDisplayBounds, "ip", display, rect);
+    if(!rc && rect && dwarfdroid_frame_size()) {
+        int* r = (int*)rect;
+        r[0] = 0;
+        r[1] = 0;
+        r[2] = dwarfdroid_frame_w;
+        r[3] = dwarfdroid_frame_h;
+    }
+    return rc;
+}
+
+// SDL_WINDOW_FULLSCREEN_DESKTOP, which includes SDL_WINDOW_FULLSCREEN (0x1)
+#define DWARFDROID_SDL_WINDOW_FULLSCREEN_DESKTOP 0x1001u
+
+static int dwarfdroid_SDL_SetWindowFullscreen(void* window, uint32_t flags)
+{
+    if(dwarfdroid_frame_size())
+        flags &= ~DWARFDROID_SDL_WINDOW_FULLSCREEN_DESKTOP;
+    if(dwarfdroid_guest_SDL_SetWindowFullscreen)
+        return (int)RunFunctionFmt(dwarfdroid_guest_SDL_SetWindowFullscreen, "pu", window, flags);
+    return -1;
+}
+
+static uintptr_t dwarfdroid_guest_SDL_SetWindowSize = 0;
+static uintptr_t dwarfdroid_SDL_SetWindowSize_bridge = 0;
+static uintptr_t dwarfdroid_guest_SDL_GetDisplayMode = 0;
+static uintptr_t dwarfdroid_SDL_GetDisplayMode_bridge = 0;
+
+// The game sizes the window from its settings, which can hold another size. The window
+// gets the launcher's size all the same: the game reads the window's size back when
+// its loop starts (enablerst::eventLoop_SDL) and sets itself up for what it finds.
+static void dwarfdroid_SDL_SetWindowSize(void* window, int w, int h)
+{
+    if(dwarfdroid_frame_size()) {
+        static unsigned int logged = 0;
+        if((w!=dwarfdroid_frame_w || h!=dwarfdroid_frame_h) && logged<3) {
+            ++logged;
+            printf_log(LOG_NONE, "DWARFDROID FRAME: the game asked for a %dx%d window, it gets %dx%d\n",
+                w, h, dwarfdroid_frame_w, dwarfdroid_frame_h);
+        }
+        w = dwarfdroid_frame_w;
+        h = dwarfdroid_frame_h;
+    }
+    if(dwarfdroid_guest_SDL_SetWindowSize)
+        RunFunctionFmt(dwarfdroid_guest_SDL_SetWindowSize, "pii", window, w, h);
+}
+
+// The executable's list of display modes, for its settings screen. Every mode gets the
+// launcher's size; SDL's dummy video driver has one.
+static int dwarfdroid_SDL_GetDisplayMode(int display, int index, void* mode)
+{
+    int rc = -1;
+    if(dwarfdroid_guest_SDL_GetDisplayMode)
+        rc = (int)RunFunctionFmt(dwarfdroid_guest_SDL_GetDisplayMode, "iip", display, index, mode);
+    if(!rc && mode && dwarfdroid_frame_size()) {
+        ((int*)mode)[1] = dwarfdroid_frame_w;
+        ((int*)mode)[2] = dwarfdroid_frame_h;
+    }
+    return rc;
+}
+
+// One import of a Dwarf Fortress module turned to a function of ours: keep the guest's
+// own function to call, make the bridge once.
+static uintptr_t dwarfdroid_hook_import(elfheader_t* head, const char* symname, uintptr_t target,
+    uintptr_t* guest, uintptr_t* bridge, wrapper_t wrapper, void* fn, const char* bridge_name)
+{
+    if(target==*bridge)
+        return target;
+    if(!*guest)
+        *guest = target;
+    if(!*bridge)
+        *bridge = AddBridge(my_context->system, wrapper, fn, 0, bridge_name);
+    printf_log(LOG_NONE, "DWARFDROID FRAME: %s %s guest=%p bridge=%p\n",
+        head->name, symname, (void*)*guest, (void*)*bridge);
+    return *bridge;
+}
+
 static uintptr_t dwarfdroid_interpose_sdl_poll(elfheader_t* head, const char* symname, uintptr_t target)
 {
     if(!target || !head || !head->name || !symname)
         return target;
+
+    // The size of the picture, see dwarfdroid_frame_size.
+    if(dwarfdroid_is_df_module(head->name) && !strncmp(symname, "SDL_", 4) && dwarfdroid_frame_size()) {
+        if(!strcmp(symname, "SDL_GetDesktopDisplayMode"))
+            return dwarfdroid_hook_import(head, symname, target,
+                &dwarfdroid_guest_SDL_GetDesktopDisplayMode, &dwarfdroid_SDL_GetDesktopDisplayMode_bridge,
+                iFip, dwarfdroid_SDL_GetDesktopDisplayMode, "DwarfDroid_SDL_GetDesktopDisplayMode");
+        if(!strcmp(symname, "SDL_GetDisplayBounds"))
+            return dwarfdroid_hook_import(head, symname, target,
+                &dwarfdroid_guest_SDL_GetDisplayBounds, &dwarfdroid_SDL_GetDisplayBounds_bridge,
+                iFip, dwarfdroid_SDL_GetDisplayBounds, "DwarfDroid_SDL_GetDisplayBounds");
+        if(!strcmp(symname, "SDL_SetWindowFullscreen"))
+            return dwarfdroid_hook_import(head, symname, target,
+                &dwarfdroid_guest_SDL_SetWindowFullscreen, &dwarfdroid_SDL_SetWindowFullscreen_bridge,
+                iFpu, dwarfdroid_SDL_SetWindowFullscreen, "DwarfDroid_SDL_SetWindowFullscreen");
+        if(!strcmp(symname, "SDL_SetWindowSize"))
+            return dwarfdroid_hook_import(head, symname, target,
+                &dwarfdroid_guest_SDL_SetWindowSize, &dwarfdroid_SDL_SetWindowSize_bridge,
+                vFpii, dwarfdroid_SDL_SetWindowSize, "DwarfDroid_SDL_SetWindowSize");
+        if(!strcmp(symname, "SDL_GetDisplayMode"))
+            return dwarfdroid_hook_import(head, symname, target,
+                &dwarfdroid_guest_SDL_GetDisplayMode, &dwarfdroid_SDL_GetDisplayMode_bridge,
+                iFiip, dwarfdroid_SDL_GetDisplayMode, "DwarfDroid_SDL_GetDisplayMode");
+    }
 
     if(!strcmp(symname, "SDL_RenderPresent") && dwarfdroid_is_df_module(head->name)) {
         if(target==dwarfdroid_SDL_RenderPresent_bridge)
